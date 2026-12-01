@@ -1,3 +1,19 @@
+import requests
+
+YGOPRODECK_URL = "https://db.ygoprodeck.com/api/v7/cardinfo.php"
+
+#Gets one card's official data from YGOPRODeck by its exact name (used when adding a card).
+#Returns the card's dictionary, or None if no card matches.
+#If YGOPRODeck can't be reached, requests turns into an error.
+def fetch_ygocard(card_name):
+
+    response = requests.get(YGOPRODECK_URL, params={"name": card_name}, timeout=60)
+
+    if response.status_code != 200:
+        return None
+    #The "data" list, then its first card ([0])
+    return response.json()["data"][0]
+
 #Turns ONE card from YGOPRODeck's data into a dictionary that matches add_card()'s parameters.
 #
 #   api_card = one card's dictionary from YGOPRODeck (has "name", "type", "desc", "race", ...)

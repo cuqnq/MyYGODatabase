@@ -1,7 +1,11 @@
+import requests
+
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from ReadingCards import get_all_cards
 from UpdatingCards import update_quantity, change_quantity
+from YGOPROtranslator import fetch_ygocard, translate_card
+from AddingCard import add_card
 
 app = Flask(__name__)
 CORS(app)  # allows the React dev server (different port) to call this API
@@ -76,6 +80,8 @@ def add_or_remove_copies(id):
     #6. Send back {"id", "quantity", "deleted"} so React knows what happened
     return jsonify(result)
 
+
+
 #POST /api/collection: Adds a card or upserts an existing card within the database
 #React sends only the user's choices (card_name, set_code, rarity, quantity)
 #Flask retrieves the rest of the information from YGOPRODeck
@@ -101,8 +107,51 @@ def add_new_card():
     # > or it's less than 1 (0, -3).
     quantity = requestData.get("quantity")
     if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
-        return jsonify({"error": "Quantity must be a whole number, 0 or higher."}), 400
+        return jsonify({"error": "Quantity must be a whole number, 1 or higher."}), 400
 
+    # ---------- LOOK THE CARD UP ON YGOPRODECK ----------
+    # try/except: if YGOPRODeck can't be reached (no internet, school Wi-Fi, site down),
+    # requests raises an error. Catch it and send a clear message instead of a generic 500.
+    # 502 means "a server I depend on failed."
+    try:
+        api_card = fetch_ygocard(requestData["card_name"])
+    except requests.RequestException:
+        return jsonify({"error": "Couldn't reach YGOPRODeck. Check your internet connection and try again."}), 502
+
+    # No card with that name (ex: a typo). 404 means "not found."
+    if api_card is None:
+        return jsonify({"error": f"'{requestData['card_name']}' was not found on YGOPRODeck."}), 404
+
+    #---------- TRANSLATE: YGOPRODeck's data -> our columns ----------
+    #card_data is a dictionary whose keys match add_card()'s parameters (card_name, is_link, attack, ...)
+    card_data = translate_card(api_card, requestData["set_code"], requestData["rarity"], quantity)
+
+    #Optional choices from the user. If React leaves them out, they default to False (normal version).
+    #"is True" makes sure only a real true/false counts (ex: the text "yes" becomes False).
+    card_data["alternative_art"] = requestData.get("alternative_art", False) is True
+    card_data["overframe"] = requestData.get("overframe", False) is True
+
+    #---------- SAVE ----------
+    #**card_data spreads the dictionary out into name=value arguments
+    # ex: add_card(card_name="Solemn Strike", set_code="RA02-EN079", rarity="Ultra Rare", ...)
+    #The upsert inside add_card() raises the quantity if this printing is already owned.
+    new_id = add_card(**card_data)
+
+    #add_card() returns None if the database rejected the save
+    #Without this, React would get "201 Created" even though nothing was saved.
+    if new_id is None:
+        return jsonify({"error": "Couldn't save the card to the database."}), 500
+
+    #---------- RESPOND ----------
+    #201 = "Created"
+    #React will refresh the whole collection afterwards, so this just confirms what was saved.
+    return jsonify({
+        "id": new_id,
+        "card_name": card_data["card_name"],
+        "set_code": card_data["set_code"],
+        "rarity": card_data["rarity"],
+        "added": quantity,
+    }), 201
 
 
 if __name__ == "__main__":
